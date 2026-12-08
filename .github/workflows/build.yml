@@ -32,9 +32,6 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - uses: android-actions/setup-android@v3
-        if: steps.data.outputs.ok == 'true'
-
       - uses: gradle/actions/setup-gradle@v4
         if: steps.data.outputs.ok == 'true'
         with:
