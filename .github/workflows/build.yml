@@ -1,0 +1,73 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Place question data
+        id: data
+        run: |
+          if [ -f ox.json ]; then
+            mkdir -p app/src/main/assets
+            cp ox.json app/src/main/assets/ox.json
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::ox.json이 아직 없어요."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-java@v4
+        if: steps.data.outputs.ok == 'true'
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+        if: steps.data.outputs.ok == 'true'
+
+      - uses: gradle/actions/setup-gradle@v4
+        if: steps.data.outputs.ok == 'true'
+        with:
+          gradle-version: '8.7'
+
+      - name: Signing key
+        if: steps.data.outputs.ok == 'true'
+        run: |
+          if [ -f app/debug.keystore.b64 ]; then
+            base64 -d app/debug.keystore.b64 > app/debug.keystore
+          else
+            keytool -genkeypair -keystore app/debug.keystore -storepass android -alias androiddebugkey \
+              -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+            base64 -w 0 app/debug.keystore > app/debug.keystore.b64
+            git config user.name "github-actions"
+            git config user.email "github-actions@users.noreply.github.com"
+            git add app/debug.keystore.b64
+            git commit -m "서명키 생성"
+            git push
+          fi
+
+      - name: Build debug APK
+        if: steps.data.outputs.ok == 'true'
+        run: gradle :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Rename APK
+        if: steps.data.outputs.ok == 'true'
+        run: cp app/build/outputs/apk/debug/app-debug.apk Alawrm-${{ github.run_number }}.apk
+
+      - uses: softprops/action-gh-release@v2
+        if: steps.data.outputs.ok == 'true'
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: 빌드 ${{ github.run_number }}
+          files: Alawrm-${{ github.run_number }}.apk
+          make_latest: true
