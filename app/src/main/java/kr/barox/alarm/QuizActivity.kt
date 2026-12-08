@@ -278,7 +278,7 @@ class QuizActivity : Activity() {
         col.addView(text("알람 해제", 34f, C.O, true).apply { gravity = Gravity.CENTER }, lp())
         val total = usedIds.size
         col.addView(text("${roundNo}회차 만에 통과했어요. 오늘도 화이팅!", 16f, C.SUB).apply { gravity = Gravity.CENTER }, lp(top = dp(10)))
-        col.addView(text("이번에 푼 지문 $total개 · 틀린 지문은 오답노트에 저장돼요", 13f, C.SUB).apply { gravity = Gravity.CENTER }, lp(top = dp(6)))
+        col.addView(text("이번에 푼 지문 ${total}개 · 틀린 지문은 오답노트에 저장돼요", 13f, C.SUB).apply { gravity = Gravity.CENTER }, lp(top = dp(6)))
         col.addView(bigButton("닫기", C.ACCENT) { finish() }, lp(top = dp(28)))
         root.setBackgroundColor(Color.WHITE)
     }
