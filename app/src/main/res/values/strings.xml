@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="lock_desc">공부 잠금: 정해진 시간마다 OX 문제를 풀지 않으면 다른 앱 사용을 막아요. 삭제 방지를 켜면 이 앱의 삭제·권한 해제 화면도 막아요. 화면 내용은 이 판단에만 쓰고 어디에도 보내지 않아요.</string>
+</resources>
