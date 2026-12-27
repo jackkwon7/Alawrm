@@ -5,6 +5,8 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.app.NotificationManager
 import android.app.TimePickerDialog
+import android.app.admin.DevicePolicyManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -26,6 +28,7 @@ import android.widget.Toast
 class MainActivity : Activity() {
 
     private var editing: Alarm? = null
+    private var inLock = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -40,12 +43,16 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         val e = editing
-        if (e != null) showEditor(e) else showList()
+        when {
+            e != null -> showEditor(e)
+            inLock -> showLockSettings()
+            else -> showList()
+        }
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (editing != null) { editing = null; showList() } else super.onBackPressed()
+        if (editing != null || inLock) { editing = null; inLock = false; showList() } else super.onBackPressed()
     }
 
     private fun page(): LinearLayout {
@@ -62,6 +69,7 @@ class MainActivity : Activity() {
     // ───────── 목록 ─────────
     private fun showList() {
         editing = null
+        inLock = false
         val col = page()
         col.addView(text("변시 OX 알람", 26f, C.INK, true))
         val total = QuestionBank.all(this).size
@@ -93,6 +101,11 @@ class MainActivity : Activity() {
             practice(a)
         }.apply { background = roundBg(C.CARD, 14, C.LINE) }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(6) })
         col.addView(row, lp(top = dp(10)))
+
+        val lc = LockStore.load(this)
+        val lockLabel = if (lc.enabled) "공부 잠금 · 켜짐" else "공부 잠금 설정"
+        col.addView(bigButton(lockLabel, C.CARD, if (lc.enabled) C.O else C.INK, 16f) { showLockSettings() }
+            .apply { background = roundBg(C.CARD, 14, C.LINE) }, lp(top = dp(10)))
 
         // 과목별 누적 정답률
         val stats = Stats.summary(this).filter { it.third > 0 }
@@ -337,6 +350,190 @@ class MainActivity : Activity() {
                 .putExtra("alarmJson", tmp.toJson().toString())
                 .putExtra("test", true)
         )
+    }
+
+    // ───────── 공부 잠금 ─────────
+    private fun isAccessibilityOn(): Boolean {
+        val s = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
+        val cn = ComponentName(this, LockService::class.java)
+        val full = cn.flattenToString()
+        val short = cn.flattenToShortString()
+        return s.split(':').any { it.equals(full, ignoreCase = true) || it.equals(short, ignoreCase = true) }
+    }
+
+    private fun openLockQuiz(c: LockConfig) {
+        startActivity(
+            Intent(this, QuizActivity::class.java)
+                .putExtra("lock", true)
+                .putExtra("alarmJson", LockStore.asAlarm(c).toJson().toString())
+        )
+    }
+
+    private fun showLockSettings() {
+        inLock = true
+        editing = null
+        val c = LockStore.load(this)
+        LockStore.applyEmergency(this, c)
+        val col = page()
+        col.addView(text("공부 잠금", 22f, C.INK, true))
+        col.addView(text("정해진 시간마다 OX를 풀지 않으면 다른 앱을 쓸 수 없어요. 전화·문자·긴급전화는 언제나 쓸 수 있어요.", 14f, C.SUB), lp(top = dp(2)))
+
+        // 권한
+        val accOn = isAccessibilityOn()
+        val accCard = card().apply {
+            background = roundBg(if (accOn) 0xFFE6F2EC.toInt() else 0xFFFFF3D6.toInt(), 12, if (accOn) null else 0xFFE8C66A.toInt())
+        }
+        accCard.addView(text(if (accOn) "접근성 권한 켜짐" else "접근성 권한을 켜 주세요  ›", 14f, C.INK, true))
+        if (!accOn) {
+            accCard.addView(text("설정 › 접근성 › 설치된 앱 › '변시 OX 알람 공부 잠금'을 켜요. 회색으로 막혀 있으면 설정 › 애플리케이션 › 변시 OX 알람 › 오른쪽 위 ⋮ › '제한된 설정 허용'을 먼저 눌러 주세요.", 12f, C.SUB), lp(top = dp(4)))
+        }
+        accCard.setOnClickListener {
+            try { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) } catch (e: Exception) { toast("설정 화면을 열 수 없어요") }
+        }
+        col.addView(accCard, lp(top = dp(12)))
+
+        // 상태
+        val now = System.currentTimeMillis()
+        val status = when {
+            !c.enabled -> "꺼져 있어요"
+            !LockStore.inWindow(c, now) -> "지금은 작동 시간이 아니에요 (${c.startHour}시~${c.endHour}시)"
+            LockStore.isLocked(c, now) -> "지금 잠겨 있어요. 문제를 풀어 주세요"
+            else -> "다음 잠금까지 ${(LockStore.dueAt(c, now) - now) / 60000 + 1}분"
+        }
+        col.addView(text(status, 17f, if (LockStore.isLocked(c, now)) C.X else C.ACCENT, true), lp(top = dp(16)))
+        col.addView(bigButton(if (c.enabled) "지금 문제 풀기 (미리 풀면 주기가 다시 시작돼요)" else "이 설정으로 문제 풀어 보기", C.ACCENT, size = 16f) {
+            openLockQuiz(c)
+        }, lp(top = dp(10)))
+
+        if (!c.enabled) {
+            // 설정은 꺼져 있을 때만 바꿀 수 있음 (켜진 채로 바꾸면 쉽게 빠져나갈 수 있어서)
+            section(col, "주기")
+            val intervals = listOf(30, 60, 90, 120)
+            col.addView(Segmented(this, intervals.map { "${it}분" }, intervals.indexOf(c.intervalMin).let { if (it < 0) 1 else it }) { i ->
+                c.intervalMin = intervals[i]; LockStore.save(this, c)
+            }, lp(top = dp(6)))
+
+            section(col, "문항 수")
+            val counts = listOf(5, 10, 15, 20)
+            col.addView(Segmented(this, counts.map { "${it}문항" }, counts.indexOf(c.count).let { if (it < 0) 1 else it }) { i ->
+                c.count = counts[i]; LockStore.save(this, c)
+            }, lp(top = dp(6)))
+
+            section(col, "목표 정답률")
+            val targets = listOf(60, 70, 80, 90, 100)
+            col.addView(Segmented(this, targets.map { "$it%" }, targets.indexOf(c.targetPct).let { if (it < 0) 2 else it }) { i ->
+                c.targetPct = targets[i]; LockStore.save(this, c)
+            }, lp(top = dp(6)))
+
+            section(col, "작동 시간")
+            val hourRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            hourRow.addView(bigButton("시작 ${c.startHour}시", C.CARD, C.INK, 15f) {
+                TimePickerDialog(this, { _, h, _ -> c.startHour = h; LockStore.save(this, c); showLockSettings() }, c.startHour, 0, true).show()
+            }.apply { background = roundBg(C.CARD, 14, C.LINE) }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) })
+            hourRow.addView(bigButton("끝 ${c.endHour}시", C.CARD, C.INK, 15f) {
+                TimePickerDialog(this, { _, h, _ -> c.endHour = h; LockStore.save(this, c); showLockSettings() }, c.endHour, 0, true).show()
+            }.apply { background = roundBg(C.CARD, 14, C.LINE) }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(6) })
+            col.addView(hourRow, lp(top = dp(6)))
+
+            section(col, "과목")
+            col.addView(ChipRow(this, SUBJECTS, c.subjects) { s -> c.subjects = s.toMutableSet(); LockStore.save(this, c) }, lp(top = dp(6)))
+
+            section(col, "잠금 중에도 쓸 앱")
+            val names = appNames(c.allowed)
+            col.addView(text(if (names.isEmpty()) "추가로 허용한 앱 없음" else names.joinToString(", "), 14f, C.INK), lp(top = dp(4)))
+            col.addView(bigButton("허용 앱 고르기", C.CARD, C.ACCENT, 15f) { pickAllowedApps(c) }
+                .apply { background = roundBg(C.CARD, 14, C.ACCENT) }, lp(top = dp(6)))
+
+            col.addView(bigButton("공부 잠금 켜기", C.O) {
+                if (!isAccessibilityOn()) { toast("먼저 접근성 권한을 켜 주세요"); return@bigButton }
+                c.enabled = true
+                c.lastSolved = System.currentTimeMillis()
+                c.emergencyAt = 0
+                LockStore.save(this, c)
+                toast("${c.intervalMin}분 뒤 첫 잠금이 걸려요")
+                showLockSettings()
+            }, lp(top = dp(24)))
+        } else {
+            val subj = if (c.subjects.size == SUBJECTS.size) "전 과목" else c.subjects.sortedBy { SUBJECTS.indexOf(it) }.joinToString("·")
+            col.addView(text("${c.intervalMin}분마다 ${c.count}문항 중 ${Math.ceil(c.count * c.targetPct / 100.0).toInt()}개 · ${c.startHour}시~${c.endHour}시 · $subj\n켜져 있는 동안에는 설정을 바꿀 수 없어요.", 13f, C.SUB), lp(top = dp(12)))
+        }
+
+        // 삭제 방지
+        section(col, "삭제 방지")
+        if (c.guard) {
+            col.addView(text("켜져 있어요. 설정에서 이 앱을 지우거나 권한을 끄는 화면이 막혀요.", 14f, C.O), lp(top = dp(4)))
+        } else {
+            col.addView(text("켜면 이 앱의 삭제 화면, 접근성·기기 관리자 해제 화면이 막혀요. 며칠 써 보고 잘 작동하는 걸 확인한 다음에 켜는 걸 권해요.", 13f, C.SUB), lp(top = dp(4)))
+            col.addView(bigButton("삭제 방지 켜기", C.CARD, C.ACCENT, 15f) {
+                if (!isAccessibilityOn()) { toast("먼저 접근성 권한을 켜 주세요"); return@bigButton }
+                if (!isAdminActive(this)) {
+                    try {
+                        startActivity(
+                            Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN)
+                                .putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, adminComponent(this))
+                                .putExtra(DevicePolicyManager.EXTRA_ADD_EXPLANATION, "삭제 방지를 위해 필요해요. 끌 때는 앱의 비상 해제를 이용해 주세요.")
+                        )
+                        toast("기기 관리자를 활성화한 다음 다시 눌러 주세요")
+                    } catch (e: Exception) { toast("기기 관리자 화면을 열 수 없어요") }
+                    return@bigButton
+                }
+                AlertDialog.Builder(this)
+                    .setMessage("삭제 방지를 켤까요? 끄려면 비상 해제를 요청하고 30분을 기다려야 해요.")
+                    .setPositiveButton("켜기") { _, _ -> c.guard = true; LockStore.save(this, c); showLockSettings() }
+                    .setNegativeButton("취소", null)
+                    .show()
+            }.apply { background = roundBg(C.CARD, 14, C.ACCENT) }, lp(top = dp(8)))
+        }
+
+        // 비상 해제
+        if (c.enabled || c.guard) {
+            section(col, "비상 해제")
+            if (c.emergencyAt > 0) {
+                val leftMin = (c.emergencyAt + LockStore.EMERGENCY_MS - now) / 60000 + 1
+                col.addView(text("${leftMin}분 뒤에 공부 잠금과 삭제 방지가 모두 꺼져요.", 14f, C.X, true), lp(top = dp(4)))
+                col.addView(bigButton("비상 해제 취소", C.CARD, C.INK, 15f) {
+                    c.emergencyAt = 0; LockStore.save(this, c); showLockSettings()
+                }.apply { background = roundBg(C.CARD, 14, C.LINE) }, lp(top = dp(8)))
+            } else {
+                col.addView(text("요청하고 30분이 지나면 공부 잠금과 삭제 방지가 모두 꺼져요. 그동안은 그대로 잠겨 있어요.", 13f, C.SUB), lp(top = dp(4)))
+                col.addView(bigButton("비상 해제 요청", C.CARD, C.X, 15f) {
+                    c.emergencyAt = System.currentTimeMillis(); LockStore.save(this, c); showLockSettings()
+                }.apply { background = roundBg(C.CARD, 14, C.X) }, lp(top = dp(8)))
+            }
+        }
+        col.addView(bigButton("뒤로", C.BG, C.SUB, 15f) { inLock = false; showList() }, lp(top = dp(16)))
+    }
+
+    private fun launcherApps(): List<Pair<String, String>> {
+        val pm = packageManager
+        return try {
+            pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+                .map { it.activityInfo.packageName to it.loadLabel(pm).toString() }
+                .distinctBy { it.first }
+                .sortedBy { it.second }
+        } catch (e: Exception) { emptyList() }
+    }
+
+    private fun appNames(pkgs: Set<String>): List<String> {
+        if (pkgs.isEmpty()) return emptyList()
+        return launcherApps().filter { it.first in pkgs }.map { it.second }
+    }
+
+    private fun pickAllowedApps(c: LockConfig) {
+        val sys = LockStore.systemAllowed(this)
+        val apps = launcherApps().filter { it.first !in sys }
+        val labels = apps.map { it.second }.toTypedArray()
+        val checked = apps.map { it.first in c.allowed }.toBooleanArray()
+        AlertDialog.Builder(this)
+            .setTitle("잠금 중에도 쓸 앱")
+            .setMultiChoiceItems(labels, checked) { _, i, on -> checked[i] = on }
+            .setPositiveButton("확인") { _, _ ->
+                c.allowed = apps.indices.filter { checked[it] }.map { apps[it].first }.toMutableSet()
+                LockStore.save(this, c)
+                showLockSettings()
+            }
+            .setNegativeButton("취소", null)
+            .show()
     }
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
