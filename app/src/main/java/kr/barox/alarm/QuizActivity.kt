@@ -26,6 +26,7 @@ class QuizActivity : Activity() {
 
     private lateinit var alarm: Alarm
     private var testMode = false
+    private var lockMode = false   // 공부 잠금으로 뜬 경우
     private val ui = Handler(Looper.getMainLooper())
 
     private var started = false
@@ -56,10 +57,11 @@ class QuizActivity : Activity() {
         }
 
         testMode = intent.getBooleanExtra("test", false)
+        lockMode = intent.getBooleanExtra("lock", false)
         val id = intent.getIntExtra("alarmId", -1)
         val json = intent.getStringExtra("alarmJson")
         alarm = if (json != null) Alarm.fromJson(org.json.JSONObject(json)) else AlarmStore.get(this, id) ?: Alarm(id)
-        if (!testMode && AlarmService.activeAlarmId < 0) {
+        if (!testMode && !lockMode && AlarmService.activeAlarmId < 0) {
             // 이미 꺼진 알람의 알림을 눌러 들어온 경우
             finish(); return
         }
@@ -75,7 +77,7 @@ class QuizActivity : Activity() {
         override fun run() {
             if (finished) return
             val idle = (SystemClock.elapsedRealtime() - lastTouch) / 1000
-            if (started && !testMode && muted && idle >= alarm.idleSec) {
+            if (started && !testMode && !lockMode && muted && idle >= alarm.idleSec) {
                 // 조는 중: 다시 울림
                 setMuted(false)
             }
@@ -85,7 +87,7 @@ class QuizActivity : Activity() {
     }
 
     private fun setMuted(m: Boolean) {
-        if (testMode || muted == m) return
+        if (testMode || lockMode || muted == m) return
         muted = m
         if (m) AlarmService.mute(this) else AlarmService.unmute(this)
     }
@@ -100,8 +102,23 @@ class QuizActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (testMode || finished) super.onBackPressed()
-        // 알람 중에는 뒤로가기 무시
+        when {
+            testMode || finished -> super.onBackPressed()
+            // 공부 잠금: 아직 잠금 시간이 아니면(미리 풀기) 그냥 닫고, 잠겨 있으면 뒤로 숨기기만 함
+            lockMode -> if (!LockStore.isLocked(LockStore.load(this))) super.onBackPressed() else moveTaskToBack(true)
+            // 알람 중에는 뒤로가기 무시
+        }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        val newLock = intent.getBooleanExtra("lock", false)
+        // 알람 문제를 푸는 중에는 공부 잠금 요청을 무시
+        if (!lockMode && !testMode && !finished && newLock) return
+        if (finished || newLock != lockMode || intent.getBooleanExtra("test", false) != testMode) {
+            setIntent(intent)
+            recreate()
+        }
     }
 
     override fun onUserLeaveHint() {
@@ -135,14 +152,19 @@ class QuizActivity : Activity() {
     private fun showStart() {
         val col = page()
         col.gravity = Gravity.CENTER
-        col.addView(text(alarm.timeText(), 64f, C.INK, true).apply { gravity = Gravity.CENTER }, lp())
-        col.addView(text(if (testMode) "연습 모드" else "기상 시간이에요", 20f, C.SUB).apply { gravity = Gravity.CENTER }, lp(top = dp(4)))
+        col.addView(text(if (lockMode) "공부 잠금" else alarm.timeText(), if (lockMode) 44f else 64f, C.INK, true).apply { gravity = Gravity.CENTER }, lp())
+        val sub = when {
+            lockMode -> "문제를 풀어야 다른 앱을 쓸 수 있어요"
+            testMode -> "연습 모드"
+            else -> "기상 시간이에요"
+        }
+        col.addView(text(sub, 20f, C.SUB).apply { gravity = Gravity.CENTER }, lp(top = dp(4)))
         val rule = "${alarm.count}문항 중 ${alarm.required()}개 이상 맞히면 해제\n" +
             (if (alarm.timeLimitSec > 0) "문항당 ${alarm.timeLimitSec}초 · " else "") +
             alarm.subjects.sortedBy { SUBJECTS.indexOf(it) }.joinToString(" · ")
         col.addView(text(rule, 15f, C.SUB).apply { gravity = Gravity.CENTER }, lp(top = dp(24)))
         col.addView(bigButton("화면을 눌러 문제 풀기", C.ACCENT, size = 20f) { startRound() }, lp(top = dp(40)))
-        if (!testMode) {
+        if (!testMode && !lockMode) {
             col.addView(text("문제를 푸는 동안 소리가 멈춰요. ${alarm.idleSec}초 동안 손을 떼면 다시 울려요.", 13f, C.SUB).apply { gravity = Gravity.CENTER }, lp(top = dp(16)))
         }
     }
@@ -272,10 +294,11 @@ class QuizActivity : Activity() {
     private fun success() {
         finished = true
         answered = true
-        if (!testMode) AlarmService.stop(this)
+        if (lockMode) LockStore.markSolved(this)
+        else if (!testMode) AlarmService.stop(this)
         val col = page()
         col.gravity = Gravity.CENTER
-        col.addView(text("알람 해제", 34f, C.O, true).apply { gravity = Gravity.CENTER }, lp())
+        col.addView(text(if (lockMode) "잠금 해제" else "알람 해제", 34f, C.O, true).apply { gravity = Gravity.CENTER }, lp())
         val total = usedIds.size
         col.addView(text("${roundNo}회차 만에 통과했어요. 오늘도 화이팅!", 16f, C.SUB).apply { gravity = Gravity.CENTER }, lp(top = dp(10)))
         col.addView(text("이번에 푼 지문 ${total}개 · 틀린 지문은 오답노트에 저장돼요", 13f, C.SUB).apply { gravity = Gravity.CENTER }, lp(top = dp(6)))
